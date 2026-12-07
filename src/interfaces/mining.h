@@ -32,6 +32,17 @@ class BlockTemplate
 public:
     virtual ~BlockTemplate() = default;
 
+    /**
+    * Block header. Its nTime is a suggested timestamp; submitSolution()
+    * takes the final one.
+    *
+    * @note On testnet3 and testnet4 a block more than 20 minutes after the
+    *       previous block MUST use the minimum difficulty. Never roll more
+    *       than 20 minutes past the previous block's time on these networks,
+    *       or the block is invalid (bad-diffbits).
+    *       waitNext() returns a minimum difficulty template once that point
+    *       is reached.
+    */
     virtual CBlockHeader getBlockHeader() = 0;
     // Block contains a dummy coinbase transaction that should not be used and
     // it may not match a transaction constructed from getCoinbaseTx().
@@ -78,7 +89,7 @@ public:
 
     //! Deprecated older method preserved to return an explicit error for IPC
     //! clients using mining.capnp @7.
-    virtual bool submitSolutionOld7(uint32_t, uint32_t, uint32_t, CTransactionRef)
+    [[noreturn]] virtual bool submitSolutionOld7(uint32_t, uint32_t, uint32_t, CTransactionRef)
     {
         throw std::runtime_error("Old submitSolution (@7) not supported. Please update your client!");
     }

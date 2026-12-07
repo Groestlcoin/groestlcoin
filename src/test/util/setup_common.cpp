@@ -135,10 +135,10 @@ void SetupCommonTestArgs(ArgsManager& argsman)
 }
 
 /** Test setup failure */
-static void ExitFailure(std::string_view str_err)
+[[noreturn]] static void ExitFailure(std::string_view str_err)
 {
     std::cerr << str_err << std::endl;
-    exit(EXIT_FAILURE);
+    std::exit(EXIT_FAILURE);
 }
 
 BasicTestingSetup::BasicTestingSetup(const ChainType chainType, TestOpts opts)
@@ -517,7 +517,7 @@ std::pair<CMutableTransaction, CAmount> TestChain100Setup::CreateValidTransactio
     // - Populate a CoinsViewCache with the unspent output
     CCoinsViewCache coins_cache{&CoinsViewEmpty::Get()};
     for (const auto& input_transaction : input_transactions) {
-        AddCoins(coins_cache, *input_transaction.get(), input_height);
+        AddCoins(coins_cache, *input_transaction, input_height);
     }
     // Build Outpoint to Coin map for SignTransaction
     std::map<COutPoint, Coin> input_coins;
