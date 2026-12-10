@@ -1,4 +1,4 @@
-name: SignPath Windows signing
+name: SignPath Windows Test Certificate
 
 on:
   pull_request:
