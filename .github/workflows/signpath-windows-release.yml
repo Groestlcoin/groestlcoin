@@ -1,12 +1,13 @@
 name: SignPath Windows Release Certificate
 
 on:
-  pull_request:
   push:
+  # For manual signing, select the ref at the commit that was built by a push.
   workflow_dispatch:
 
 jobs:
   guix:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 480
 
@@ -369,21 +370,84 @@ jobs:
         with:
           name: signpath-input
           path: ${{ steps.locate.outputs.file }}
+          if-no-files-found: error
 
-      - name: Submit signing request
-        uses: signpath/github-action-submit-signing-request@v2
+  sign:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Find a successful push build for this commit
+        id: source-build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          RUN_ID="$(gh api \
+            --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/signpath-windows-release.yml/runs" \
+            -f head_sha="${GITHUB_SHA}" \
+            -f event=push \
+            -f status=completed \
+            -F per_page=100 \
+            --jq '.workflow_runs | map(select(.conclusion == "success")) | first | .id // empty')"
+
+          if [ -z "${RUN_ID}" ]; then
+            echo "No successful push build found for ${GITHUB_SHA}. Run this workflow manually on the same ref as the completed push build."
+            exit 1
+          fi
+
+          echo "run_id=${RUN_ID}" >> "${GITHUB_OUTPUT}"
+
+      - name: Download unsigned installer from push build
+        uses: actions/download-artifact@v8
+        with:
+          name: signpath-input
+          run-id: ${{ steps.source-build.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: unsigned
+
+      - name: Locate downloaded installer
+        id: locate
+        run: |
+          set -euo pipefail
+
+          FILE=$(find unsigned -type f -name 'groestlcoin-*-win64-setup-unsigned.exe' -print -quit)
+          if [ -z "${FILE}" ]; then
+            echo "No unsigned Windows installer found in the selected build artifact."
+            exit 1
+          fi
+
+          echo "file=${FILE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload installer for this signing run
+        id: upload-unsigned-artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: signpath-input
+          path: ${{ steps.locate.outputs.file }}
+          if-no-files-found: error
+
+      - name: Submit signing request and wait for approval
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
           organization-id: '1c39aa12-6208-40f9-8804-90f6cc33895f'
           project-slug: 'groestlcoin'
           signing-policy-slug: 'release-signing'
+          connector-url: https://pipelineconnector.connectors.signpath.io/GitHubActions/GitHubCom
           github-artifact-id: '${{ steps.upload-unsigned-artifact.outputs.artifact-id }}'
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: 'signed'
 
       - name: Rename signed installer
         run: |
-          FILE=$(find signed -name '*-win64-setup-unsigned.exe' | head -n1)
+          FILE=$(find signed -type f -name '*-win64-setup-unsigned.exe' -print -quit)
 
           if [ -z "$FILE" ]; then
             echo "Signed installer not found"
@@ -399,4 +463,5 @@ jobs:
         with:
           name: signed-installer
           path: signed/**
+          if-no-files-found: error
 
