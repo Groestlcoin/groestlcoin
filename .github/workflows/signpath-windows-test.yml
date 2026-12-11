@@ -377,7 +377,6 @@ jobs:
           organization-id: '1c39aa12-6208-40f9-8804-90f6cc33895f'
           project-slug: 'groestlcoin'
           signing-policy-slug: 'test-signing'
-          connector-url: https://pipelineconnector.connectors.signpath.io/GitHubActions/GitHubCom
           github-artifact-id: '${{ steps.upload-unsigned-artifact.outputs.artifact-id }}'
           wait-for-completion: true
           output-artifact-directory: 'signed'
