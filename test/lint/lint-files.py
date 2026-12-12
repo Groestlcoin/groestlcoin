@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# Copyright (c) 2021-present The Bitcoin Core developers
+# Copyright (c) The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
-# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+# file COPYING or https://opensource.org/license/mit.
 
 """
 This checks that all files in the repository have correct filenames and permissions
@@ -34,7 +34,7 @@ ALLOWED_EXECUTABLE_SHEBANG = {
 }
 
 
-class FileMeta(object):
+class FileMeta:
     def __init__(self, file_spec: str):
         '''Parse a `git ls files --stage` output line.'''
         # 100755 5a150d5f8031fcd75e80a4dd9843afa33655f579 0       ci/test/00_setup_env.sh
@@ -50,18 +50,18 @@ class FileMeta(object):
         """
         Returns the file extension for a given filename string.
         eg:
-        'ci/lint_run_all.sh' -> 'sh'
+        'ci/test_run_all.sh' -> 'sh'
         'ci/retry/retry' -> None
         'contrib/devtools/split-debug.sh.in' -> 'in'
         """
-        return str(os.path.splitext(self.file_path)[1].strip(".") or None)
+        return os.path.splitext(self.file_path)[1].strip(".") or None
 
     @property
     def full_extension(self) -> Optional[str]:
         """
         Returns the full file extension for a given filename string.
         eg:
-        'ci/lint_run_all.sh' -> 'sh'
+        'ci/test_run_all.sh' -> 'sh'
         'ci/retry/retry' -> None
         'contrib/devtools/split-debug.sh.in' -> 'sh.in'
         """
