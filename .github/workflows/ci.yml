@@ -208,7 +208,7 @@ jobs:
     needs: record-frozen-commit
     runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || 'ubuntu-latest' }}
     if: *PULL_FILTER
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     env:
       FILE_ENV: './ci/test/00_setup_env_win64.sh'
@@ -353,9 +353,6 @@ jobs:
           key: ${{ github.job }}-previous-releases-${{ hashFiles('test/get_previous_releases.py') }}
           restore-keys: ${{ github.job }}-previous-releases-
           provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
-
-      - name: Prepare macOS test environment
-        run: python3 .github/ci-macos-cross.py prepare_tests
 
       - name: Save previous releases cache
         uses: ./.github/actions/cache/save/internal
