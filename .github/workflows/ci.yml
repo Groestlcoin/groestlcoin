@@ -304,7 +304,7 @@ jobs:
             --directory="${BASE_BUILD_DIR}" \
             --exclude='bin/fuzz' \
             bin \
-            lib/libbitcoinkernel.dylib \
+            lib/libgroestlcoinkernel.dylib \
             src/secp256k1/bin \
             src/univalue/object \
             src/univalue/unitester \
