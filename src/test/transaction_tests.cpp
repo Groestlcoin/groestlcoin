@@ -974,157 +974,177 @@ BOOST_AUTO_TEST_CASE(getvalueout_out_of_range_throws)
     BOOST_CHECK_EXCEPTION(tx.GetValueOut(), std::runtime_error, HasReason("GetValueOut: value out of range"));
 }
 
-/** Sanity check the return value of SpendsNonAnchorWitnessProg for various output types. */
-BOOST_AUTO_TEST_CASE(spends_witness_prog)
+/** Whether spending an output with this scriptPubKey, using this scriptSig, spends a non-anchor
+ * witness program. */
+static bool SpendsWitnessProg(const CScript& script_pubkey, const CScript& script_sig = {})
 {
     CCoinsViewCache coins{&CoinsViewEmpty::Get()};
-    CKey key;
-    key.MakeNewKey(true);
-    const CPubKey pubkey{key.GetPubKey()};
-    CMutableTransaction tx_create{}, tx_spend{};
-    tx_create.vout.emplace_back(0, CScript{});
-    tx_spend.vin.emplace_back(Txid{}, 0);
+    const CTransaction tx_create{
+        /*inputs=*/{},
+        /*outputs=*/{CTxOut{0, script_pubkey}},
+    };
+    AddCoins(coins, tx_create, /*nHeight=*/0, /*check=*/false);
+    const CTransaction tx_spend{
+        /*inputs=*/{CTxIn{COutPoint{tx_create.GetHash(), 0}, script_sig}},
+        /*outputs=*/{},
+    };
+    return ::SpendsNonAnchorWitnessProg(tx_spend, coins);
+}
+
+// The spends_witness_prog_* cases below cover each CTxDestination type except CNoDestination.
+// If this fails, a destination type was added or removed: update the cases.
+static_assert(std::variant_size_v<CTxDestination> == 9);
+
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2pk)
+{
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
     std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript p2pk{GetScriptForDestination(PubKeyDestination{pubkey})};
+    BOOST_CHECK_EQUAL(Solver(p2pk, sol_dummy), TxoutType::PUBKEY);
+    BOOST_CHECK(!SpendsWitnessProg(p2pk));
+}
 
-    // CNoDestination, PubKeyDestination, PKHash, ScriptHash, WitnessV0ScriptHash, WitnessV0KeyHash,
-    // WitnessV1Taproot, PayToAnchor, WitnessUnknown.
-    static_assert(std::variant_size_v<CTxDestination> == 9);
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2pkh)
+{
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript p2pkh{GetScriptForDestination(PKHash{pubkey})};
+    BOOST_CHECK_EQUAL(Solver(p2pkh, sol_dummy), TxoutType::PUBKEYHASH);
+    BOOST_CHECK(!SpendsWitnessProg(p2pkh));
+}
 
-    // Go through all defined output types and sanity check SpendsNonAnchorWitnessProg.
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2sh)
+{
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript redeem_script{CScript{} << OP_1 << OP_CHECKSIG};
+    const CScript p2sh{GetScriptForDestination(ScriptHash{redeem_script})};
+    BOOST_CHECK_EQUAL(Solver(p2sh, sol_dummy), TxoutType::SCRIPTHASH);
+    BOOST_CHECK(!SpendsWitnessProg(p2sh, CScript{} << OP_0 << ToByteVector(redeem_script)));
+}
 
-    // P2PK
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(PubKeyDestination{pubkey});
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::PUBKEY);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2wsh)
+{
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript witness_script{CScript{} << OP_12 << OP_HASH160 << OP_DUP << OP_EQUAL};
+    const CScript p2wsh{GetScriptForDestination(WitnessV0ScriptHash{witness_script})};
+    BOOST_CHECK_EQUAL(Solver(p2wsh, sol_dummy), TxoutType::WITNESS_V0_SCRIPTHASH);
+    BOOST_CHECK(SpendsWitnessProg(p2wsh));
+}
 
-    // P2PKH
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(PKHash{pubkey});
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::PUBKEYHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2sh_p2wsh)
+{
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript witness_script{CScript{} << OP_12 << OP_HASH160 << OP_DUP << OP_EQUAL};
+    const CScript p2wsh{GetScriptForDestination(WitnessV0ScriptHash{witness_script})};
+    const CScript p2sh_p2wsh{GetScriptForDestination(ScriptHash{p2wsh})};
+    BOOST_CHECK_EQUAL(Solver(p2sh_p2wsh, sol_dummy), TxoutType::SCRIPTHASH);
+    BOOST_CHECK(SpendsWitnessProg(p2sh_p2wsh, CScript{} << ToByteVector(p2wsh)));
+    BOOST_CHECK(!SpendsWitnessProg(p2sh_p2wsh));
+}
 
-    // P2SH
-    auto redeem_script{CScript{} << OP_1 << OP_CHECKSIG};
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash{redeem_script});
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::SCRIPTHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    tx_spend.vin[0].scriptSig = CScript{} << OP_0 << ToByteVector(redeem_script);
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-    tx_spend.vin[0].scriptSig.clear();
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2wpkh)
+{
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript p2wpkh{GetScriptForDestination(WitnessV0KeyHash{pubkey})};
+    BOOST_CHECK_EQUAL(Solver(p2wpkh, sol_dummy), TxoutType::WITNESS_V0_KEYHASH);
+    BOOST_CHECK(SpendsWitnessProg(p2wpkh));
+}
 
-    // native P2WSH
-    const auto witness_script{CScript{} << OP_12 << OP_HASH160 << OP_DUP << OP_EQUAL};
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(WitnessV0ScriptHash{witness_script});
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::WITNESS_V0_SCRIPTHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2sh_p2wpkh)
+{
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript p2wpkh{GetScriptForDestination(WitnessV0KeyHash{pubkey})};
+    const CScript p2sh_p2wpkh{GetScriptForDestination(ScriptHash{p2wpkh})};
+    BOOST_CHECK_EQUAL(Solver(p2sh_p2wpkh, sol_dummy), TxoutType::SCRIPTHASH);
+    BOOST_CHECK(SpendsWitnessProg(p2sh_p2wpkh, CScript{} << ToByteVector(p2wpkh)));
+    BOOST_CHECK(!SpendsWitnessProg(p2sh_p2wpkh));
+}
 
-    // P2SH-wrapped P2WSH
-    redeem_script = tx_create.vout[0].scriptPubKey;
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash(redeem_script));
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::SCRIPTHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    tx_spend.vin[0].scriptSig = CScript{} << ToByteVector(redeem_script);
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-    tx_spend.vin[0].scriptSig.clear();
-    BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2tr)
+{
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript p2tr{GetScriptForDestination(WitnessV1Taproot{XOnlyPubKey{pubkey}})};
+    BOOST_CHECK_EQUAL(Solver(p2tr, sol_dummy), TxoutType::WITNESS_V1_TAPROOT);
+    BOOST_CHECK(SpendsWitnessProg(p2tr));
+}
 
-    // native P2WPKH
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(WitnessV0KeyHash{pubkey});
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::WITNESS_V0_KEYHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+// P2SH-wrapped P2TR is undefined and non-standard.
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2sh_p2tr)
+{
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript p2tr{GetScriptForDestination(WitnessV1Taproot{XOnlyPubKey{pubkey}})};
+    const CScript p2sh_p2tr{GetScriptForDestination(ScriptHash{p2tr})};
+    BOOST_CHECK_EQUAL(Solver(p2sh_p2tr, sol_dummy), TxoutType::SCRIPTHASH);
+    BOOST_CHECK(SpendsWitnessProg(p2sh_p2tr, CScript{} << ToByteVector(p2tr)));
+    BOOST_CHECK(!SpendsWitnessProg(p2sh_p2tr));
+}
 
-    // P2SH-wrapped P2WPKH
-    redeem_script = tx_create.vout[0].scriptPubKey;
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash(redeem_script));
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::SCRIPTHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    tx_spend.vin[0].scriptSig = CScript{} << ToByteVector(redeem_script);
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-    tx_spend.vin[0].scriptSig.clear();
-    BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2a)
+{
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript p2a{GetScriptForDestination(PayToAnchor{})};
+    BOOST_CHECK_EQUAL(Solver(p2a, sol_dummy), TxoutType::ANCHOR);
+    // P2A is a witness program, but anchor spends are excluded.
+    BOOST_CHECK(!SpendsWitnessProg(p2a));
+}
 
-    // P2TR
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(WitnessV1Taproot{XOnlyPubKey{pubkey}});
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::WITNESS_V1_TAPROOT);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+// P2SH-wrapped P2A is undefined and non-standard.
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2sh_p2a)
+{
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript p2a{GetScriptForDestination(PayToAnchor{})};
+    const CScript p2sh_p2a{GetScriptForDestination(ScriptHash{p2a})};
+    BOOST_CHECK_EQUAL(Solver(p2sh_p2a, sol_dummy), TxoutType::SCRIPTHASH);
+    BOOST_CHECK(SpendsWitnessProg(p2sh_p2a, CScript{} << ToByteVector(p2a)));
+}
 
-    // P2SH-wrapped P2TR (undefined, non-standard)
-    redeem_script = tx_create.vout[0].scriptPubKey;
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash(redeem_script));
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::SCRIPTHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    tx_spend.vin[0].scriptSig = CScript{} << ToByteVector(redeem_script);
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-    tx_spend.vin[0].scriptSig.clear();
-    BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+// Undefined version 1 witness program.
+BOOST_AUTO_TEST_CASE(spends_witness_prog_v1_unknown)
+{
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript v1_unknown{GetScriptForDestination(WitnessUnknown{1, {0x42, 0x42}})};
+    BOOST_CHECK_EQUAL(Solver(v1_unknown, sol_dummy), TxoutType::WITNESS_UNKNOWN);
+    BOOST_CHECK(SpendsWitnessProg(v1_unknown));
+}
 
-    // P2A
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(PayToAnchor{});
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::ANCHOR);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2sh_v1_unknown)
+{
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const CScript v1_unknown{GetScriptForDestination(WitnessUnknown{1, {0x42, 0x42}})};
+    const CScript p2sh_v1_unknown{GetScriptForDestination(ScriptHash{v1_unknown})};
+    BOOST_CHECK_EQUAL(Solver(p2sh_v1_unknown, sol_dummy), TxoutType::SCRIPTHASH);
+    BOOST_CHECK(SpendsWitnessProg(p2sh_v1_unknown, CScript{} << ToByteVector(v1_unknown)));
+    BOOST_CHECK(!SpendsWitnessProg(p2sh_v1_unknown));
+}
 
-    // P2SH-wrapped P2A (undefined, non-standard)
-    redeem_script = tx_create.vout[0].scriptPubKey;
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash(redeem_script));
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::SCRIPTHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    tx_spend.vin[0].scriptSig = CScript{} << ToByteVector(redeem_script);
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-    tx_spend.vin[0].scriptSig.clear();
-
-    // Undefined version 1 witness program
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(WitnessUnknown{1, {0x42, 0x42}});
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::WITNESS_UNKNOWN);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-
-    // P2SH-wrapped undefined version 1 witness program
-    redeem_script = tx_create.vout[0].scriptPubKey;
-    tx_create.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash(redeem_script));
-    BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::SCRIPTHASH);
-    tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-    tx_spend.vin[0].scriptSig = CScript{} << ToByteVector(redeem_script);
-    AddCoins(coins, CTransaction{tx_create}, 0, false);
-    BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-    tx_spend.vin[0].scriptSig.clear();
-    BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-
-    // Various undefined version >1 32-byte witness programs.
+// Various undefined version >1 32-byte witness programs.
+BOOST_AUTO_TEST_CASE(spends_witness_prog_unknown_versions)
+{
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    std::vector<std::vector<uint8_t>> sol_dummy;
     const auto program{ToByteVector(XOnlyPubKey{pubkey})};
     for (int i{2}; i <= 16; ++i) {
-        tx_create.vout[0].scriptPubKey = GetScriptForDestination(WitnessUnknown{i, program});
-        BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::WITNESS_UNKNOWN);
-        tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-        AddCoins(coins, CTransaction{tx_create}, 0, false);
-        BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+        const CScript unknown{GetScriptForDestination(WitnessUnknown{i, program})};
+        BOOST_CHECK_EQUAL(Solver(unknown, sol_dummy), TxoutType::WITNESS_UNKNOWN);
+        BOOST_CHECK(SpendsWitnessProg(unknown));
+    }
+}
 
-        // It's also detected within P2SH.
-        redeem_script = tx_create.vout[0].scriptPubKey;
-        tx_create.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash(redeem_script));
-        BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), TxoutType::SCRIPTHASH);
-        tx_spend.vin[0].prevout.hash = tx_create.GetHash();
-        tx_spend.vin[0].scriptSig = CScript{} << ToByteVector(redeem_script);
-        AddCoins(coins, CTransaction{tx_create}, 0, false);
-        BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
-        tx_spend.vin[0].scriptSig.clear();
-        BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+BOOST_AUTO_TEST_CASE(spends_witness_prog_p2sh_unknown_versions)
+{
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    std::vector<std::vector<uint8_t>> sol_dummy;
+    const auto program{ToByteVector(XOnlyPubKey{pubkey})};
+    for (int i{2}; i <= 16; ++i) {
+        const CScript unknown{GetScriptForDestination(WitnessUnknown{i, program})};
+        const CScript p2sh_unknown{GetScriptForDestination(ScriptHash{unknown})};
+        BOOST_CHECK_EQUAL(Solver(p2sh_unknown, sol_dummy), TxoutType::SCRIPTHASH);
+        BOOST_CHECK(SpendsWitnessProg(p2sh_unknown, CScript{} << ToByteVector(unknown)));
+        BOOST_CHECK(!SpendsWitnessProg(p2sh_unknown));
     }
 }
 
@@ -1152,6 +1172,93 @@ BOOST_AUTO_TEST_CASE(tx_malformed_serialization)
     DataStream bad_flag;
     bad_flag << mtx.version << uint8_t{0x00} << uint8_t{0x02} << mtx.vin << mtx.vout << mtx.vin[0].scriptWitness << mtx.nLockTime;
     BOOST_CHECK_EXCEPTION(bad_flag >> TX_WITH_WITNESS(tx), std::ios_base::failure, HasReason{"Unknown transaction optional data"});
+}
+
+BOOST_AUTO_TEST_CASE(too_many_inputs_or_outputs)
+{
+    // Deserialization fails as soon as a count of inputs or outputs is read that is more than fit in a block, before
+    // reading them. So it fails here, rather than running out of data, in either format.
+    const auto check{[](bool extended, bool outputs, uint64_t count, const std::string& reason) {
+        DataStream s;
+        s << uint32_t{2};
+        if (extended) s << uint8_t{0} << uint8_t{1};
+        if (outputs) s << std::vector<CTxIn>(1);
+        WriteCompactSize(s, count);
+        CMutableTransaction tx;
+        BOOST_CHECK_EXCEPTION(s >> TX_WITH_WITNESS(tx), std::ios_base::failure, HasReason(reason));
+    }};
+    // The limits are based on the weight of an input and an output that are as small as possible.
+    BOOST_CHECK_EQUAL(MIN_WEIGHT_PER_TXIN, WITNESS_SCALE_FACTOR * ::GetSerializeSize(CTxIn{}));
+    BOOST_CHECK_EQUAL(MIN_WEIGHT_PER_TXOUT, WITNESS_SCALE_FACTOR * ::GetSerializeSize(CTxOut{}));
+    for (const bool extended : {false, true}) {
+        check(extended, /*outputs=*/false, MAX_BLOCK_WEIGHT / MIN_WEIGHT_PER_TXIN, "end of data");
+        check(extended, /*outputs=*/false, MAX_BLOCK_WEIGHT / MIN_WEIGHT_PER_TXIN + 1, "Too many transaction inputs");
+        check(extended, /*outputs=*/true, MAX_BLOCK_WEIGHT / MIN_WEIGHT_PER_TXOUT, "end of data");
+        check(extended, /*outputs=*/true, MAX_BLOCK_WEIGHT / MIN_WEIGHT_PER_TXOUT + 1, "Too many transaction outputs");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(reject_empty)
+{
+    const auto deser_tx{[](const auto& data, const TransactionSerParams& params) {
+        CMutableTransaction tx;
+        SpanReader{data} >> params(tx);
+        return tx;
+    }};
+
+    CMutableTransaction valid;
+    valid.vin.resize(1);
+    valid.vout.resize(1);
+    CMutableTransaction no_outputs;
+    no_outputs.vin.resize(1);
+    const CMutableTransaction empty;
+
+    // A transaction with inputs and outputs is accepted either way.
+    BOOST_CHECK(CTransaction{deser_tx(DataStream{} << TX_WITH_WITNESS(valid), TX_WITH_WITNESS_P2P)}.GetWitnessHash() == CTransaction{valid}.GetWitnessHash());
+
+    // A transaction without inputs or outputs (version, 0x00, 0x00, locktime) deserializes normally, but not with
+    // TX_WITH_WITNESS_P2P.
+    const auto empty_ser{DataStream{} << TX_WITH_WITNESS(empty)};
+    BOOST_CHECK_EQUAL(empty_ser.size(), 10U);
+    BOOST_CHECK(deser_tx(empty_ser, TX_WITH_WITNESS).vin.empty());
+    BOOST_CHECK_EXCEPTION(deser_tx(empty_ser, TX_WITH_WITNESS_P2P), std::ios_base::failure, HasReason("Transaction without inputs"));
+
+    // A legacy transaction with outputs but no inputs can be read for funding.
+    CMutableTransaction no_inputs;
+    no_inputs.vout.emplace_back(1, CScript{} << OP_TRUE);
+    const auto no_inputs_ser{DataStream{} << TX_NO_WITNESS(no_inputs)};
+    const auto unfunded{deser_tx(no_inputs_ser, TX_NO_WITNESS)};
+    BOOST_CHECK(unfunded.vin.empty());
+    BOOST_CHECK(unfunded.vout == no_inputs.vout);
+
+    // A transaction without outputs.
+    const auto no_outputs_ser{DataStream{} << TX_WITH_WITNESS(no_outputs)};
+    BOOST_CHECK(deser_tx(no_outputs_ser, TX_WITH_WITNESS).vout.empty());
+    BOOST_CHECK_EXCEPTION(deser_tx(no_outputs_ser, TX_WITH_WITNESS_P2P), std::ios_base::failure, HasReason("Transaction without outputs"));
+
+    // The extended format with no inputs is rejected before the outputs are read (otherwise it fails later, for
+    // having a superfluous witness record).
+    std::vector<unsigned char> ext_no_inputs{0x02, 0, 0, 0, /*marker=*/0, /*flag=*/1, /*inputs=*/0, /*outputs=*/1,
+                                             /*value=*/0, 0, 0, 0, 0, 0, 0, 0, /*empty scriptPubKey=*/0, /*lock time=*/0, 0, 0, 0};
+    BOOST_CHECK_EXCEPTION(deser_tx(ext_no_inputs, TX_WITH_WITNESS), std::ios_base::failure, HasReason("Superfluous witness record"));
+    BOOST_CHECK_EXCEPTION(deser_tx(ext_no_inputs, TX_WITH_WITNESS_P2P), std::ios_base::failure, HasReason("Transaction without inputs"));
+    // Ordinary decoding reports the truncated output or its missing count, ...
+    ext_no_inputs.resize(9);
+    BOOST_CHECK_EXCEPTION(deser_tx(ext_no_inputs, TX_WITH_WITNESS), std::ios_base::failure, HasReason("end of data"));
+    ext_no_inputs.resize(7);
+    BOOST_CHECK_EXCEPTION(deser_tx(ext_no_inputs, TX_WITH_WITNESS), std::ios_base::failure, HasReason("end of data"));
+    // ... while TX_WITH_WITNESS_P2P rejects it before reading them.
+    BOOST_CHECK_EXCEPTION(deser_tx(ext_no_inputs, TX_WITH_WITNESS_P2P), std::ios_base::failure, HasReason("Transaction without inputs"));
+
+    // The flag applies to transactions inside blocks too.
+    CBlock block;
+    block.vtx.push_back(MakeTransactionRef(valid));
+    block.vtx.push_back(MakeTransactionRef(empty));
+    const auto block_ser{DataStream{} << TX_WITH_WITNESS(block)};
+    CBlock block_deser;
+    SpanReader{block_ser} >> TX_WITH_WITNESS(block_deser);
+    BOOST_CHECK_EQUAL(block_deser.vtx.size(), 2U);
+    BOOST_CHECK_EXCEPTION(SpanReader{block_ser} >> TX_WITH_WITNESS_P2P(block_deser), std::ios_base::failure, HasReason("Transaction without inputs"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

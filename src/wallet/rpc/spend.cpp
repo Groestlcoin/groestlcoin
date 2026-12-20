@@ -264,7 +264,7 @@ RPCMethod sendtoaddress()
                                          "transaction, just kept in your wallet."},
                     {"subtractfeefromamount", RPCArg::Type::BOOL, RPCArg::Default{false}, "The fee will be deducted from the amount being sent.\n"
                                          "The recipient will receive less groestlcoins than you enter in the amount field."},
-                    {"replaceable", RPCArg::Type::BOOL, RPCArg::DefaultHint{"wallet default"}, "(DEPRECATED) Signal that this transaction can be replaced by a transaction (BIP 125)"},
+                    {"replaceable", RPCArg::Type::BOOL, RPCArg::DefaultHint{"wallet default"}, "(DEPRECATED) Signal that this transaction can be replaced by a transaction (BIP 125). Start node with -deprecatedrpc=bip125 option to use it."},
                     {"conf_target", RPCArg::Type::NUM, RPCArg::DefaultHint{"wallet -txconfirmtarget"}, "Confirmation target in blocks"},
                     {"estimate_mode", RPCArg::Type::STR, RPCArg::Default{"unset"}, "The fee estimate mode, must be one of (case insensitive):\n"
                       + FeeModesDetail(std::string("economical mode is used if the transaction is replaceable;\notherwise, conservative mode is used"))},
@@ -377,7 +377,7 @@ RPCMethod sendmany()
                             {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Subtract fee from this address"},
                         },
                     },
-                    {"replaceable", RPCArg::Type::BOOL, RPCArg::DefaultHint{"wallet default"}, "(DEPRECATED) Signal that this transaction can be replaced by a transaction (BIP 125)"},
+                    {"replaceable", RPCArg::Type::BOOL, RPCArg::DefaultHint{"wallet default"}, "(DEPRECATED) Signal that this transaction can be replaced by a transaction (BIP 125). Start node with -deprecatedrpc=bip125 option to use it."},
                     {"conf_target", RPCArg::Type::NUM, RPCArg::DefaultHint{"wallet -txconfirmtarget"}, "Confirmation target in blocks"},
                     {"estimate_mode", RPCArg::Type::STR, RPCArg::Default{"unset"}, "The fee estimate mode, must be one of (case insensitive):\n"
                       + FeeModesDetail(std::string("economical mode is used if the transaction is replaceable;\notherwise, conservative mode is used"))},
@@ -458,7 +458,7 @@ static std::vector<RPCArg> FundTxDoc(bool solving_data = true)
           + FeeModesDetail(std::string("economical mode is used if the transaction is replaceable;\notherwise, conservative mode is used")), RPCArgOptions{.also_positional = true}},
         {
             "replaceable", RPCArg::Type::BOOL, RPCArg::DefaultHint{"wallet default"}, "(DEPRECATED) Marks this transaction as BIP125-replaceable.\n"
-            "Allows this transaction to be replaced by a transaction with higher fees"
+            "Allows this transaction to be replaced by a transaction with higher fees.\nStart node with -deprecatedrpc=bip125 option to use it."
         },
     };
     if (solving_data) {
@@ -1016,7 +1016,7 @@ static RPCMethod bumpfee_helper(std::string method_name)
                              "transaction will be set to 0xfffffffe\n"
                              "so the new transaction will not be explicitly bip-125 replaceable (though it may\n"
                              "still be replaceable in practice, for example if it has unconfirmed ancestors which\n"
-                             "are replaceable).\n"},
+                             "are replaceable). Start node with -deprecatedrpc=bip125 option to use it."},
                     {"estimate_mode", RPCArg::Type::STR, RPCArg::Default{"unset"}, "The fee estimate mode, must be one of (case insensitive):\n"
                               + FeeModesDetail(std::string("economical mode is used if the transaction is replaceable;\notherwise, conservative mode is used"))},
                     {"outputs", RPCArg::Type::ARR, RPCArg::Default{UniValue::VARR}, "The outputs specified as key-value pairs.\n"
@@ -1137,30 +1137,15 @@ static RPCMethod bumpfee_helper(std::string method_name)
     EnsureWalletIsUnlocked(*pwallet);
 
 
-    std::vector<bilingual_str> errors;
-    CAmount old_fee;
-    CAmount new_fee;
-    CMutableTransaction mtx;
     // Targeting feerate bump.
-    [&](){
-        switch (feebumper::CreateRateBumpTransaction(*pwallet, hash, coin_control, errors, old_fee, new_fee, mtx, /*require_mine=*/ !want_psbt, outputs, original_change_index)) {
-            case feebumper::Result::OK:
-                return;
-            case feebumper::Result::INVALID_ADDRESS_OR_KEY:
-                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, errors[0].original);
-            case feebumper::Result::INVALID_REQUEST:
-                throw JSONRPCError(RPC_INVALID_REQUEST, errors[0].original);
-            case feebumper::Result::INVALID_PARAMETER:
-                throw JSONRPCError(RPC_INVALID_PARAMETER, errors[0].original);
-            case feebumper::Result::WALLET_ERROR:
-                throw JSONRPCError(RPC_WALLET_ERROR, errors[0].original);
-            case feebumper::Result::MISC_ERROR:
-                throw JSONRPCError(RPC_MISC_ERROR, errors[0].original);
-        } // no default case, so the compiler can warn about missing cases
-        NONFATAL_UNREACHABLE();
-    }();
+    auto bump{feebumper::CreateRateBumpTransaction(*pwallet, hash, coin_control, /*require_mine=*/ !want_psbt, outputs, original_change_index)};
+    if (!bump) {
+        throw JSONRPCError(HandleWalletErrorCode(bump.error().code), bump.error().message.original);
+    }
+    CMutableTransaction& mtx{bump->mtx};
 
     UniValue result(UniValue::VOBJ);
+    UniValue result_errors(UniValue::VARR);
 
     // For bumpfee, return the new transaction id.
     // For psbtbumpfee, return the base64-encoded unsigned PSBT of the new transaction.
@@ -1172,12 +1157,14 @@ static RPCMethod bumpfee_helper(std::string method_name)
             throw JSONRPCError(RPC_WALLET_ERROR, "Can't sign transaction.");
         }
 
-        Txid txid;
-        if (feebumper::CommitTransaction(*pwallet, hash, std::move(mtx), errors, txid) != feebumper::Result::OK) {
-            throw JSONRPCError(RPC_WALLET_ERROR, errors[0].original);
+        const CTransactionRef tx{MakeTransactionRef(std::move(mtx))};
+        auto commit{feebumper::CommitTransaction(*pwallet, hash, tx)};
+        if (!commit) {
+            throw JSONRPCError(HandleWalletErrorCode(commit.error().code), commit.error().message.original);
         }
 
-        result.pushKV("txid", txid.GetHex());
+        result.pushKV("txid", tx->GetHash().GetHex());
+        if (commit->warning) result_errors.push_back(commit->warning->original);
     } else {
         PartiallySignedTransaction psbtx{mtx, psbt_version};
         bool complete = false;
@@ -1189,12 +1176,8 @@ static RPCMethod bumpfee_helper(std::string method_name)
         result.pushKV("psbt", EncodeBase64(ssTx.str()));
     }
 
-    result.pushKV("origfee", ValueFromAmount(old_fee));
-    result.pushKV("fee", ValueFromAmount(new_fee));
-    UniValue result_errors(UniValue::VARR);
-    for (const bilingual_str& error : errors) {
-        result_errors.push_back(error.original);
-    }
+    result.pushKV("origfee", ValueFromAmount(bump->old_fee));
+    result.pushKV("fee", ValueFromAmount(bump->new_fee));
     result.pushKV("errors", std::move(result_errors));
 
     return result;

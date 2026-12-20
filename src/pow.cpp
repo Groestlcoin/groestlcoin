@@ -7,10 +7,12 @@
 
 #include <arith_uint256.h>
 #include <chain.h>
+#include <consensus/params.h>
 #include <primitives/block.h>
 #include <uint256.h>
 #include <util/check.h>
 
+#include <compare>
 // GRS GetNextWorkRequired is in groestlcoin.cpp defined
 /*
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)

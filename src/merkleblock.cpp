@@ -5,10 +5,12 @@
 
 #include <merkleblock.h>
 
+#include <common/bloom.h>
 #include <consensus/consensus.h>
 #include <hash.h>
+#include <primitives/transaction.h>
+#include <util/check.h>
 #include <util/overflow.h>
-
 
 std::vector<unsigned char> BitsToBytes(const std::vector<bool>& bits)
 {
@@ -152,6 +154,7 @@ CPartialMerkleTree::CPartialMerkleTree() : nTransactions(0), fBad(true) {}
 
 uint256 CPartialMerkleTree::ExtractMatches(std::vector<Txid> &vMatch, std::vector<unsigned int> &vnIndex) {
     vMatch.clear();
+    vnIndex.clear();
     // An empty set will not work
     if (nTransactions == 0)
         return uint256();
